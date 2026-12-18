@@ -16,7 +16,13 @@ const HS_COL = {
   leadStatus:  'Lead Status',
   lastActivity:'Last Activity Date',
   nextActivity:'Next Activity Date',
+  // From ProspectMiner (HubSpot custom properties; labels must match exactly)
+  fcitTier:    'FCIT Tier',
+  fcitScore:   'FCIT Score',
+  fcitNext:    'FCIT Next Action',
+  fcitWhy:     'Why This Contact',
 };
+const TIER_RANK = { A: 0, B: 1, C: 2 };
 
 const HS_CLOSED_STAGES = new Set(['unqualified', 'bad timing']);
 
@@ -304,7 +310,7 @@ async function loadPrecomputedBrief() {
 async function loadContacts() {
   S.filter.contacts = 'all';
   try {
-    const d = await shGet('HubSpotContacts!A1:Z5000');
+    const d = await shGet('HubSpotContacts!A1:ZZ5000');
     const rows = d.values || [];
     if (rows.length < 2) { S.contacts = []; return; }
     const headers = rows[0];
@@ -325,6 +331,10 @@ async function loadContacts() {
         stage:      r[C.leadStatus]   || '',
         lastContact: parseHSDate(r[C.lastActivity]),
         dueDate:    parseHSDate(r[C.nextActivity]),
+        tier:       (r[C.fcitTier]  || '').trim().toUpperCase(),
+        score:      Number(r[C.fcitScore]) || 0,
+        nextAction: r[C.fcitNext]     || '',
+        why:        r[C.fcitWhy]      || '',
         notes:      '',
         annotRow:   null,
         hubspotUrl: CONFIG.HUBSPOT_PORTAL_ID
@@ -601,6 +611,9 @@ function homiesHTML() {
       if (a.dueDate && b.dueDate) return a.dueDate.localeCompare(b.dueDate);
       if (a.dueDate) return -1;
       if (b.dueDate) return 1;
+      const ta = TIER_RANK[a.tier] ?? 3, tb = TIER_RANK[b.tier] ?? 3;
+      if (ta !== tb) return ta - tb;
+      if (a.score !== b.score) return b.score - a.score;
       return a.name.localeCompare(b.name);
     });
   return `
@@ -620,6 +633,7 @@ function homiesHTML() {
           <div class="card" data-record-id="${escA(e.recordId)}">
             <div class="card-row">
               <div class="card-name">${esc(e.name)}</div>
+              ${e.tier ? `<span class="tier-tag tier-${escA(e.tier)}">Tier ${esc(e.tier)}</span>` : ''}
               ${e.stage ? `<span class="${leadStatusClass(e.stage)}">${esc(e.stage)}</span>` : ''}
             </div>
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:2px">
@@ -627,6 +641,7 @@ function homiesHTML() {
               ${e.org ? `<span class="card-sub" style="margin:0">${esc(e.org)}</span>` : ''}
               ${e.jobTitle ? `<span class="card-sub" style="margin:0;color:var(--t3)">${esc(e.jobTitle)}</span>` : ''}
             </div>
+            ${e.nextAction ? `<div class="card-sub" style="margin:2px 0">→ ${esc(e.nextAction)}</div>` : ''}
             ${e.dueDate ? `<div class="card-due ${dueStat(e.dueDate)}">${dueStat(e.dueDate)==='overdue'?'⚠ ':dueStat(e.dueDate)==='today'?'◈ ':''}${fmtDate(e.dueDate)}</div>` : ''}
             ${e.hubspotUrl ? `<div class="card-quick">
               <a class="quick-btn hs-link" href="${escA(e.hubspotUrl)}" target="_blank" rel="noopener">HubSpot ↗</a>
@@ -793,6 +808,11 @@ function openContact(recordId) {
     ${(e.org || e.jobTitle) ? `<div class="contact-info-block">
       ${infoRow('Company', e.org)}
       ${infoRow('Title', e.jobTitle)}
+    </div>` : ''}
+    ${e.tier ? `<div class="contact-info-block">
+      ${infoRow('FCIT', `Tier ${e.tier}` + (e.score ? ` · score ${e.score}` : ''))}
+      ${infoRow('Next', e.nextAction)}
+      ${infoRow('Why', e.why)}
     </div>` : ''}
     <div class="contact-info-block">
       ${e.email    ? `<div class="contact-info-row"><span class="contact-info-label">Email</span><a class="contact-info-link" href="mailto:${escA(e.email)}">${esc(e.email)}</a></div>` : ''}
