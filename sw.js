@@ -1,4 +1,4 @@
-const CACHE = 'willie-v9';
+const CACHE = 'willie-v11';
 const PRECACHE = ['./', './index.html', './app.js', './style.css', './manifest.json', './config.js'];
 
 self.addEventListener('install', e => {
