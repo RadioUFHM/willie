@@ -53,6 +53,7 @@ const S = {
   chatHistory: [],
   chatIntro: '',
   news: { ethPrice: null },
+  outreach: null,   // what Rio has sent, by email; null until it loads
   filter: { contacts: 'all', todos: 'all' },
   search: '',
 };
@@ -308,7 +309,7 @@ async function loadEthPrice() {
 // ── Load all ──────────────────────────────────────────────────────────────────
 async function loadAll() {
   await Promise.all([loadContacts(), loadTodos()]);
-  await Promise.all([loadGmail(), loadCalendar(), loadContextDoc(), loadPrecomputedBrief(), loadEthPrice(), loadMemories()]);
+  await Promise.all([loadGmail(), loadCalendar(), loadContextDoc(), loadPrecomputedBrief(), loadEthPrice(), loadMemories(), loadOutreach()]);
   renderView();
 }
 
@@ -380,11 +381,16 @@ async function loadContacts() {
     try {
       const [head = [], ...lrows] = (await shGet('LinkedInContext!A:Z')).values || [];
       const col = name => head.indexOf(name);
-      const lmap = new Map(lrows.map(r => [(r[col('Email')]||'').trim().toLowerCase(), {
+      const lmap = new Map(lrows.map((r, order) => [(r[col('Email')]||'').trim().toLowerCase(), {
         reason:   r[col('Reason to Reach Out Now')] || '',
         context:  r[col('LinkedIn Context')]  || '',
         followUp: r[col('Follow-Up')]         || '',
         message:  r[col('Suggested Message')] || '',
+        name:     r[col('Name')]              || '',
+        url:      r[col('LinkedIn URL')]      || '',
+        batch:    parseHSDate(r[col('Batch')]),
+        sendAfter: parseHSDate(r[col('Send After')]),
+        order,
       }]));
       S.contacts.forEach(c => { c.li = lmap.get((c.email||'').toLowerCase()) || null; });
     } catch { /* LinkedInContext tab may not exist yet */ }
@@ -430,18 +436,23 @@ async function loadMemories() {
   } catch { S.memories = []; /* the tab is created the first time Rio saves something */ }
 }
 
-async function saveMemory(note) {
+// Create a tab with its header row if it isn't there yet
+async function ensureTab(title, header) {
   const meta = await gGet(`${SH}?fields=sheets.properties.title`);
-  if (!meta.sheets.some(x => x.properties.title === 'WillieMemory')) {
+  if (!meta.sheets.some(x => x.properties.title === title)) {
     const r = await fetch(`${SH}:batchUpdate`, {
       method: 'POST',
       headers: { Authorization: 'Bearer ' + S.token, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ requests: [{ addSheet: { properties: { title: 'WillieMemory' } } }] }),
+      body: JSON.stringify({ requests: [{ addSheet: { properties: { title } } }] }),
     });
     if (r.status === 401) { on401(); throw new Error('auth'); }
     if (!r.ok) throw new Error(await r.text());
-    await shAppend('WillieMemory!A:B', [['Date', 'Note']]);
+    await shAppend(`${title}!A:D`, [header]);
   }
+}
+
+async function saveMemory(note) {
+  await ensureTab('WillieMemory', ['Date', 'Note']);
   await shAppend('WillieMemory!A:B', [[todays(), note]]);
   S.memories.push(note);
 }
@@ -508,6 +519,126 @@ function renderBrief(brief) {
   return body + bdHtml;
 }
 
+// ── Send today ────────────────────────────────────────────────────────────────
+// Five new notes from each Tuesday and each Friday, plus one follow-up after 7 days.
+// Outreach tab: A:Date B:Email C:Name D:Action (Sent, Follow-up sent, Replied, Skipped, Undo).
+const SEND_DAYS = [2, 5];
+const NOTES_PER_SEND_DAY = 5;
+const FOLLOW_UP_DAYS = 7;
+
+// Weekends and US federal holidays, including the weekday a weekend holiday moves to
+function isDayOff(iso) {
+  const at = n => { const d = new Date(iso + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d; };
+  const d = at(0), weekday = d.getUTCDay(), month = d.getUTCMonth() + 1, day = d.getUTCDate(), nth = Math.ceil(day / 7);
+  if (weekday === 0 || weekday === 6) return true;
+  const fixed = n => ['01-01', '06-19', '07-04', '11-11', '12-25'].includes(at(n).toISOString().slice(5, 10));
+  if (fixed(0) || (weekday === 1 && fixed(-1)) || (weekday === 5 && fixed(1))) return true;
+  if (weekday === 1) return (month === 1 && nth === 3) || (month === 2 && nth === 3) || (month === 5 && day >= 25)
+    || (month === 9 && nth === 1) || (month === 10 && nth === 2);
+  return weekday === 4 && month === 11 && nth === 4;
+}
+
+const isSendDay = iso => SEND_DAYS.includes(new Date(iso + 'T12:00:00').getDay()) && !isDayOff(iso);
+
+async function loadOutreach() {
+  try {
+    const meta = await gGet(`${SH}?fields=sheets.properties.title`);
+    const rows = meta.sheets.some(x => x.properties.title === 'Outreach')
+      ? ((await shGet('Outreach!A:D')).values || []).slice(1) : [];
+    S.outreach = new Map();
+    rows.forEach(r => logOutreach((r[1]||'').trim().toLowerCase(), r[0]||'', r[3]||''));
+  } catch (e) { console.error('Outreach:', e); S.outreach = null; }
+}
+
+function logOutreach(email, date, action) {
+  const log = S.outreach.get(email) || [];
+  if (action === 'Undo') log.pop(); else log.push({ date, action });
+  S.outreach.set(email, log);
+}
+
+function daysBefore(n) {
+  const d = new Date();
+  d.setDate(d.getDate() - n);
+  return d.toLocaleDateString('en-CA');
+}
+
+function sendList() {
+  const today = todays();
+  let back = 0;
+  while (!isSendDay(daysBefore(back))) back++;
+  const lastSendDay = daysBefore(back), off = isDayOff(today);
+  const people = S.contacts.filter(c => c.li?.batch && c.li.message)
+    .sort((a, b) => a.li.batch.localeCompare(b.li.batch) || a.li.order - b.li.order)
+    .map(c => ({ c, last: (S.outreach.get(c.email.toLowerCase()) || []).filter(x => x.date >= c.li.batch).pop() }));
+  const sentNow = [...S.outreach.values()].flat().filter(x => x.action === 'Sent' && x.date >= lastSendDay).length;
+  return {
+    off,
+    followUps: off ? [] : people.filter(p => p.last?.action === 'Sent' && p.last.date <= daysBefore(FOLLOW_UP_DAYS)),
+    fresh: off ? [] : people.filter(p => !p.last && p.c.li.sendAfter <= today).slice(0, Math.max(0, NOTES_PER_SEND_DAY - sentNow)),
+    waiting: people.filter(p => (p.last?.action === 'Sent' && p.last.date > daysBefore(FOLLOW_UP_DAYS))
+      || (p.last?.action === 'Follow-up sent' && p.last.date > daysBefore(30))),
+    left: people.filter(p => !p.last).length,
+  };
+}
+
+function sendListHTML() {
+  if (!S.token) return '';
+  const section = (count, body) => `<div class="section"><div class="section-title">Send today${count}</div>${body}</div>`;
+  if (!S.outreach) return S.contacts.length ? section('', '<div class="dim-note">Couldn\'t load what you\'ve already sent. Tap ↻ to try again.</div>') : '';
+  const { off, followUps, fresh, waiting, left } = sendList();
+  const card = ({ c, last }) => {
+    const hello = (c.li.message.match(/^Hi ([^!,]+)[!,]/) || [])[1] || c.li.name.split(' ')[0];
+    const text = last ? `Hi ${hello}! Just floating this back up in case it got buried. No rush at all.` : c.li.message;
+    const link = [c.linkedin, c.li.url].find(u => /^https?:\/\//.test(u))
+      || `https://www.linkedin.com/search/results/people/?keywords=${enc(`${c.li.name} ${c.org}`)}`;
+    const act = (action, label) => `<button class="send-btn" data-send="${action}" data-rid="${escA(c.recordId)}">${label}</button>`;
+    return `<div class="send-card">
+      <div class="followup-name">${esc(c.li.name || c.name)}</div>
+      <div class="followup-org">${esc(c.org)}${last ? ` · Follow-up, first note ${fmtDate(last.date)}` : ''}</div>
+      <div class="send-text">${esc(text)}</div>
+      <div class="send-row">
+        <button class="send-btn" data-copy="${escA(text)}">Copy</button>
+        <a class="send-btn" href="${escA(link)}" target="_blank" rel="noopener">Open LinkedIn</a>
+      </div>
+      <div class="send-row">
+        ${act(last ? 'Follow-up sent' : 'Sent', '✓ Sent')}${last ? act('Replied', 'Replied') : ''}${act('Skipped', 'Skip')}
+      </div>
+    </div>`;
+  };
+  const due = [...followUps, ...fresh];
+  let ahead = 1;
+  while (off ? isDayOff(daysBefore(-ahead)) : !isSendDay(daysBefore(-ahead))) ahead++;
+  const nextDay = new Date(daysBefore(-ahead) + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'long' });
+  return section(` · ${due.length}`, `
+    ${due.map(card).join('') || `<div class="dim-note">${off
+      ? `Day off. Your list is back ${nextDay}.` : left
+      ? `All done. Next notes ${nextDay}.`
+      : 'You\'re out of notes. Ask Claude for the next 10.'}</div>`}
+    ${waiting.length ? `<details class="send-waiting"><summary>Waiting for a reply · ${waiting.length}</summary>
+      ${waiting.map(({ c, last }) => `<div class="send-wait-row">
+        <span>${esc(c.li.name || c.name)} · ${fmtDate(last.date)}</span>
+        <button class="send-btn" data-send="Replied" data-rid="${escA(c.recordId)}">Replied</button>
+        <button class="send-btn" data-send="Undo" data-rid="${escA(c.recordId)}">Undo</button>
+      </div>`).join('')}</details>` : ''}`);
+}
+
+async function saveOutreach(btn) {
+  const c = S.contacts.find(x => x.recordId === btn.dataset.rid);
+  if (!c) return;
+  const action = btn.dataset.send, buttons = document.querySelectorAll('[data-send]');
+  buttons.forEach(b => { b.disabled = true; });          // one save at a time
+  try {
+    await ensureTab('Outreach', ['Date', 'Email', 'Name', 'Action']);
+    await shAppend('Outreach!A:D', [["'" + todays(), c.email, c.li.name || c.name, action]]);   // ' keeps the date as text
+    logOutreach(c.email.toLowerCase(), todays(), action);
+    if (S.view === 'home') renderView();
+    toast(action === 'Undo' ? 'Undone' : `${action}: ${c.li.name || c.name}`);
+  } catch (err) {
+    buttons.forEach(b => { b.disabled = false; });
+    if (err.message !== 'auth') toast('Not saved: ' + err.message);
+  }
+}
+
 // ── Navigation ────────────────────────────────────────────────────────────────
 function navigate(v) {
   S.view = v;
@@ -557,6 +688,8 @@ function homeHTML() {
     </div>
 
     ${!S.token ? authBanner() : ''}
+
+    ${sendListHTML()}
 
     <div class="action-row">
       <button class="willie-btn" id="wb">✦ Say Hey, Willie</button>
@@ -821,6 +954,14 @@ function bindViewEvents() {
   if (scanBtn) scanBtn.addEventListener('click', captureList);
   const wb = document.getElementById('wb');
   if (wb) wb.addEventListener('click', openWillieChat);
+
+  document.querySelectorAll('[data-send]').forEach(btn => {
+    btn.addEventListener('click', () => saveOutreach(btn));
+  });
+  document.querySelectorAll('[data-copy]').forEach(btn => {
+    btn.addEventListener('click', () => navigator.clipboard.writeText(btn.dataset.copy)
+      .then(() => toast('Copied'), () => toast('Couldn\'t copy. Press and hold the message instead.')));
+  });
 
   document.querySelectorAll('[data-done-row]').forEach(btn => {
     btn.addEventListener('click', async ev => {
