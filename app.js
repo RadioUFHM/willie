@@ -347,6 +347,7 @@ async function loadContacts() {
         nextAction: r[C.fcitNext]     || '',
         why:        r[C.fcitWhy] || r[C.message] || '',
         notes:      '',
+        li:         null,
         annotRow:   null,
         hubspotUrl: CONFIG.HUBSPOT_PORTAL_ID
           ? `https://app.hubspot.com/contacts/${CONFIG.HUBSPOT_PORTAL_ID}/contact/${recordId}`
@@ -363,6 +364,18 @@ async function loadContacts() {
         if (ann) { c.notes = ann.notes; c.annotRow = ann.row; }
       });
     } catch { /* WillieAnnotations tab may not exist yet */ }
+    // Merge LinkedIn history and suggested messages, by email
+    try {
+      const [head = [], ...lrows] = (await shGet('LinkedInContext!A:Z')).values || [];
+      const col = name => head.indexOf(name);
+      const lmap = new Map(lrows.map(r => [(r[col('Email')]||'').trim().toLowerCase(), {
+        reason:   r[col('Reason to Reach Out Now')] || '',
+        context:  r[col('LinkedIn Context')]  || '',
+        followUp: r[col('Follow-Up')]         || '',
+        message:  r[col('Suggested Message')] || '',
+      }]));
+      S.contacts.forEach(c => { c.li = lmap.get((c.email||'').toLowerCase()) || null; });
+    } catch { /* LinkedInContext tab may not exist yet */ }
   } catch (e) { console.error('Contacts:', e); S.contacts = []; }
 }
 
@@ -857,6 +870,12 @@ function openContact(recordId) {
       ${infoRow('Next', e.nextAction)}
       ${infoRow('Why', e.why)}
     </div>` : ''}
+    ${e.li ? `<div class="contact-info-block">
+      ${infoRow('Why now', e.li.reason)}
+      ${infoRow('LinkedIn', e.li.context)}
+      ${infoRow('Follow up', e.li.followUp)}
+      ${infoRow('Message', e.li.message)}
+    </div>` : ''}
     <div class="contact-info-block">
       ${e.email    ? `<div class="contact-info-row"><span class="contact-info-label">Email</span><a class="contact-info-link" href="mailto:${escA(e.email)}">${esc(e.email)}</a></div>` : ''}
       ${e.phone    ? `<div class="contact-info-row"><span class="contact-info-label">Phone</span><a class="contact-info-link" href="tel:${escA(e.phone)}">${esc(e.phone)}</a></div>` : ''}
@@ -1164,6 +1183,7 @@ ${ranked.map(e => [
     e.dueDate && `follow-up due ${e.dueDate}`,
     (e.tier === 'A' || e.tier === 'B') && e.why && `why: ${e.why.slice(0, 200)}`,
     e.notes && `Rio's notes: ${e.notes}`,
+    e.li && `LinkedIn: ${e.li.reason}. ${e.li.context} Follow-up: ${e.li.followUp}`,
   ].filter(Boolean).join(' | ')).join('\n') || 'None loaded.'}
 </contacts>`;
 
@@ -1178,7 +1198,7 @@ ${S.briefData ? JSON.stringify({ calendar: S.briefData.calendar, email: S.briefD
 </brief>
 
 <contact_details note="people who came up in this conversation or the brief">
-${contactsMentioned().map(e => `${e.name} <${e.email}>${e.lastContact ? ` · last activity ${daysSince(e.lastContact)}d ago` : ''}${e.why ? ` · why they rank: ${e.why}` : ''}`).join('\n') || 'None.'}
+${contactsMentioned().map(e => `${e.name} <${e.email}>${e.lastContact ? ` · last activity ${daysSince(e.lastContact)}d ago` : ''}${e.why ? ` · why they rank: ${e.why}` : ''}${e.li ? ` · suggested LinkedIn message: ${e.li.message}` : ''}`).join('\n') || 'None.'}
 </contact_details>
 
 <tasks>
