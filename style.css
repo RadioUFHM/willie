@@ -1035,3 +1035,18 @@ a.email-row-link:hover { background: rgba(255,255,255,0.03); border-radius: 6px;
 .homie-search { display: block; width: calc(100% - 40px); margin: 12px 20px 0; }
 .card[hidden], .empty[hidden] { display: none; }
 #card-emails { padding: 10px 16px; color: var(--t2); font-size: 14px; }
+
+/* Send today */
+.send-card { background: var(--s1); border-radius: 12px; padding: 14px 16px; margin-bottom: 10px; }
+.send-text { margin: 10px 0; font-size: 14px; line-height: 1.45; user-select: text; -webkit-user-select: text; }
+.send-row, .send-wait-row { display: flex; gap: 8px; margin-top: 8px; align-items: center; }
+.send-row .send-btn { flex: 1; }
+.send-btn {
+  background: var(--s2); color: var(--text); border: 0; border-radius: 10px; padding: 11px 12px;
+  font: inherit; font-size: 13px; text-align: center; text-decoration: none; cursor: pointer;
+}
+.send-btn[data-send="Sent"], .send-btn[data-send="Follow-up sent"] { background: var(--accent); color: #1a1208; font-weight: 600; }
+.send-btn:disabled { opacity: 0.4; }
+.send-waiting { color: var(--t2); font-size: 14px; margin-top: 6px; }
+.send-waiting summary { padding: 8px 0; cursor: pointer; }
+.send-wait-row span { flex: 1; }
