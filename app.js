@@ -209,6 +209,17 @@ async function gmailSearch(q, max) {
   }
 }
 
+// The latest emails to or from one person, for their card. Throws if Gmail can't be reached.
+async function contactEmails(email) {
+  const before = S.gmailError;
+  S.gmailError = null;
+  const mail = await gmailSearch(`{from:${email} to:${email}} -in:chats -in:drafts`, 5);
+  const failed = S.gmailError || !S.token;
+  S.gmailError = before;
+  if (failed) throw new Error('gmail');
+  return mail.sort((a, b) => b.date - a.date);
+}
+
 async function gmailMeta(id) {
   try {
     const data = await gGet(
@@ -904,6 +915,7 @@ function openContact(recordId) {
       ${e.lastContact ? `<div class="contact-info-row"><span class="contact-info-label">Last Activity</span><span>${fmtDate(e.lastContact)}</span></div>` : ''}
       ${e.dueDate     ? `<div class="contact-info-row"><span class="contact-info-label">Next Activity</span><span class="${dueCls}">${dueCls==='overdue'?'⚠ ':dueCls==='today'?'◈ ':''}${fmtDate(e.dueDate)}</span></div>` : ''}
     </div>
+    ${S.token && e.email ? '<div class="contact-info-block" id="card-emails">Checking Gmail…</div>' : ''}
     ${notesField(e.notes)}
     <div class="form-actions">
       <button class="btn-save" id="f-save">Save Notes</button>
@@ -911,6 +923,13 @@ function openContact(recordId) {
     </div>
     ${e.hubspotUrl ? `<a class="contact-hs-link" href="${escA(e.hubspotUrl)}" target="_blank" rel="noopener">Open in HubSpot ↗</a>` : ''}
   `, () => {
+    const box = document.getElementById('card-emails');   // this card's own box, even if another opens
+    if (box) contactEmails(e.email).then(mail => {
+      box.innerHTML = mail.length
+        ? '<div class="signal-label">Latest emails</div>' + mail.map(m => emailRowHTML({ ...m, from: {
+            name: `${new Date(m.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })} · ${m.from.name}` } })).join('')
+        : 'No emails with this address.';
+    }).catch(() => { box.textContent = 'Couldn\'t check Gmail just now.'; });
     document.getElementById('vb').addEventListener('click', () => voice('fi-notes', 'vb'));
     document.getElementById('f-save').addEventListener('click', async () => {
       const notes = v('fi-notes');
