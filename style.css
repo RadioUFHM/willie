@@ -1050,3 +1050,4 @@ a.email-row-link:hover { background: rgba(255,255,255,0.03); border-radius: 6px;
 .send-waiting { color: var(--t2); font-size: 14px; margin-top: 6px; }
 .send-waiting summary { padding: 8px 0; cursor: pointer; }
 .send-wait-row span { flex: 1; }
+.send-btn.best { box-shadow: inset 0 0 0 1px var(--accent); color: var(--accent); }

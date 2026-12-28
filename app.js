@@ -390,6 +390,9 @@ async function loadContacts() {
         url:      r[col('LinkedIn URL')]      || '',
         batch:    parseHSDate(r[col('Batch')]),
         sendAfter: parseHSDate(r[col('Send After')]),
+        channel:  r[col('Channel')]           || 'LinkedIn',
+        emailTo:  (r[col('Email To')]         || '').trim(),   // blank = no address we trust
+        subject:  r[col('Subject')]           || '',
         order,
       }]));
       S.contacts.forEach(c => { c.li = lmap.get((c.email||'').toLowerCase()) || null; });
@@ -521,7 +524,7 @@ function renderBrief(brief) {
 
 // ── Send today ────────────────────────────────────────────────────────────────
 // Five new notes from each Tuesday and each Friday, plus one follow-up after 7 days.
-// Outreach tab: A:Date B:Email C:Name D:Action (Sent, Follow-up sent, Replied, Skipped, Undo).
+// Outreach tab: A:Date B:Email C:Name D:Action (Sent, Follow-up sent, Replied, Skipped, Undo) E:Channel.
 const SEND_DAYS = [2, 5];
 const NOTES_PER_SEND_DAY = 5;
 const FOLLOW_UP_DAYS = 7;
@@ -544,15 +547,15 @@ async function loadOutreach() {
   try {
     const meta = await gGet(`${SH}?fields=sheets.properties.title`);
     const rows = meta.sheets.some(x => x.properties.title === 'Outreach')
-      ? ((await shGet('Outreach!A:D')).values || []).slice(1) : [];
+      ? ((await shGet('Outreach!A:E')).values || []).slice(1) : [];
     S.outreach = new Map();
-    rows.forEach(r => logOutreach((r[1]||'').trim().toLowerCase(), r[0]||'', r[3]||''));
+    rows.forEach(r => logOutreach((r[1]||'').trim().toLowerCase(), r[0]||'', r[3]||'', r[4]||''));
   } catch (e) { console.error('Outreach:', e); S.outreach = null; }
 }
 
-function logOutreach(email, date, action) {
+function logOutreach(email, date, action, channel) {
   const log = S.outreach.get(email) || [];
-  if (action === 'Undo') log.pop(); else log.push({ date, action });
+  if (action === 'Undo') log.pop(); else log.push({ date, action, channel });
   S.outreach.set(email, log);
 }
 
@@ -581,24 +584,42 @@ function sendList() {
   };
 }
 
+// What to send this person now, and where. A follow-up goes to the other channel if there is one.
+function nextNote({ c, last }) {
+  const { message, name, emailTo, channel } = c.li;
+  const hello = (message.match(/^Hi ([^!,]+)[!,]/) || [])[1] || name.split(' ')[0];
+  if (!last) return { channel: channel === 'Email' && emailTo ? 'Email' : 'LinkedIn', text: message };
+  const first = last.channel || 'LinkedIn';
+  const next  = first === 'LinkedIn' && emailTo ? 'Email' : 'LinkedIn';
+  if (next === first) return { channel: next, text: `Hi ${hello}! Just floating this back up in case it got buried. No rush at all.` };
+  const rest = message.replace(/^Hi [^!,]+[!,]\s*/, '');
+  return { channel: next, text: `Hi ${hello}! I ${first === 'Email' ? 'emailed you' : 'sent you a note on LinkedIn'} recently and wasn't sure you'd see it. ${rest}` };
+}
+
+function mailLink(to, subject, text) {
+  const body = text.replace(/^(Hi [^!,]+[!,])\s*/, '$1\n\n') + '\n\nCheers,\nRio';
+  return `mailto:${enc(to).replace('%40', '@')}?subject=${enc(subject)}&body=${enc(body.replace(/\n/g, '\r\n'))}`;
+}
+
 function sendListHTML() {
   if (!S.token) return '';
   const section = (count, body) => `<div class="section"><div class="section-title">Send today${count}</div>${body}</div>`;
   if (!S.outreach) return S.contacts.length ? section('', '<div class="dim-note">Couldn\'t load what you\'ve already sent. Tap ↻ to try again.</div>') : '';
   const { off, followUps, fresh, waiting, left } = sendList();
   const card = ({ c, last }) => {
-    const hello = (c.li.message.match(/^Hi ([^!,]+)[!,]/) || [])[1] || c.li.name.split(' ')[0];
-    const text = last ? `Hi ${hello}! Just floating this back up in case it got buried. No rush at all.` : c.li.message;
+    const { channel, text } = nextNote({ c, last });
     const link = [c.linkedin, c.li.url].find(u => /^https?:\/\//.test(u))
       || `https://www.linkedin.com/search/results/people/?keywords=${enc(`${c.li.name} ${c.org}`)}`;
     const act = (action, label) => `<button class="send-btn" data-send="${action}" data-rid="${escA(c.recordId)}">${label}</button>`;
-    return `<div class="send-card">
+    const best = name => name === channel ? ' best' : '';
+    return `<div class="send-card" data-channel="${channel}">
       <div class="followup-name">${esc(c.li.name || c.name)}</div>
       <div class="followup-org">${esc(c.org)}${last ? ` · Follow-up, first note ${fmtDate(last.date)}` : ''}</div>
       <div class="send-text">${esc(text)}</div>
       <div class="send-row">
         <button class="send-btn" data-copy="${escA(text)}">Copy</button>
-        <a class="send-btn" href="${escA(link)}" target="_blank" rel="noopener">Open LinkedIn</a>
+        <a class="send-btn${best('LinkedIn')}" data-via="LinkedIn" href="${escA(link)}" target="_blank" rel="noopener">LinkedIn</a>
+        ${c.li.emailTo ? `<a class="send-btn${best('Email')}" data-via="Email" href="${escA(mailLink(c.li.emailTo, c.li.subject || 'Hello from Rio', text))}">Email</a>` : ''}
       </div>
       <div class="send-row">
         ${act(last ? 'Follow-up sent' : 'Sent', '✓ Sent')}${last ? act('Replied', 'Replied') : ''}${act('Skipped', 'Skip')}
@@ -625,12 +646,13 @@ function sendListHTML() {
 async function saveOutreach(btn) {
   const c = S.contacts.find(x => x.recordId === btn.dataset.rid);
   if (!c) return;
-  const action = btn.dataset.send, buttons = document.querySelectorAll('[data-send]');
+  const action = btn.dataset.send, channel = btn.closest('.send-card')?.dataset.channel || '';
+  const buttons = document.querySelectorAll('[data-send]');
   buttons.forEach(b => { b.disabled = true; });          // one save at a time
   try {
-    await ensureTab('Outreach', ['Date', 'Email', 'Name', 'Action']);
-    await shAppend('Outreach!A:D', [["'" + todays(), c.email, c.li.name || c.name, action]]);   // ' keeps the date as text
-    logOutreach(c.email.toLowerCase(), todays(), action);
+    await ensureTab('Outreach', ['Date', 'Email', 'Name', 'Action', 'Channel']);
+    await shAppend('Outreach!A:E', [["'" + todays(), c.email, c.li.name || c.name, action, channel]]);   // ' keeps the date as text
+    logOutreach(c.email.toLowerCase(), todays(), action, channel);
     if (S.view === 'home') renderView();
     toast(action === 'Undo' ? 'Undone' : `${action}: ${c.li.name || c.name}`);
   } catch (err) {
@@ -957,6 +979,9 @@ function bindViewEvents() {
 
   document.querySelectorAll('[data-send]').forEach(btn => {
     btn.addEventListener('click', () => saveOutreach(btn));
+  });
+  document.querySelectorAll('[data-via]').forEach(a => {      // the one Rio opened last is the one that gets saved
+    a.addEventListener('click', () => { a.closest('.send-card').dataset.channel = a.dataset.via; });
   });
   document.querySelectorAll('[data-copy]').forEach(btn => {
     btn.addEventListener('click', () => navigator.clipboard.writeText(btn.dataset.copy)
