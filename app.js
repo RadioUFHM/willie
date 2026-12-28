@@ -526,6 +526,20 @@ const SEND_DAYS = [2, 5];
 const NOTES_PER_SEND_DAY = 5;
 const FOLLOW_UP_DAYS = 7;
 
+// Weekends and US federal holidays, including the weekday a weekend holiday moves to
+function isDayOff(iso) {
+  const at = n => { const d = new Date(iso + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d; };
+  const d = at(0), weekday = d.getUTCDay(), month = d.getUTCMonth() + 1, day = d.getUTCDate(), nth = Math.ceil(day / 7);
+  if (weekday === 0 || weekday === 6) return true;
+  const fixed = n => ['01-01', '06-19', '07-04', '11-11', '12-25'].includes(at(n).toISOString().slice(5, 10));
+  if (fixed(0) || (weekday === 1 && fixed(-1)) || (weekday === 5 && fixed(1))) return true;
+  if (weekday === 1) return (month === 1 && nth === 3) || (month === 2 && nth === 3) || (month === 5 && day >= 25)
+    || (month === 9 && nth === 1) || (month === 10 && nth === 2);
+  return weekday === 4 && month === 11 && nth === 4;
+}
+
+const isSendDay = iso => SEND_DAYS.includes(new Date(iso + 'T12:00:00').getDay()) && !isDayOff(iso);
+
 async function loadOutreach() {
   try {
     const meta = await gGet(`${SH}?fields=sheets.properties.title`);
@@ -550,15 +564,17 @@ function daysBefore(n) {
 
 function sendList() {
   const today = todays();
-  const sinceSendDay = [0, 1, 2, 3, 4, 5, 6].find(n => SEND_DAYS.includes(new Date(daysBefore(n) + 'T12:00:00').getDay()));
-  const lastSendDay = daysBefore(sinceSendDay);
+  let back = 0;
+  while (!isSendDay(daysBefore(back))) back++;
+  const lastSendDay = daysBefore(back), off = isDayOff(today);
   const people = S.contacts.filter(c => c.li?.batch && c.li.message)
     .sort((a, b) => a.li.batch.localeCompare(b.li.batch) || a.li.order - b.li.order)
     .map(c => ({ c, last: (S.outreach.get(c.email.toLowerCase()) || []).filter(x => x.date >= c.li.batch).pop() }));
   const sentNow = [...S.outreach.values()].flat().filter(x => x.action === 'Sent' && x.date >= lastSendDay).length;
   return {
-    followUps: people.filter(p => p.last?.action === 'Sent' && p.last.date <= daysBefore(FOLLOW_UP_DAYS)),
-    fresh: people.filter(p => !p.last && p.c.li.sendAfter <= today).slice(0, Math.max(0, NOTES_PER_SEND_DAY - sentNow)),
+    off,
+    followUps: off ? [] : people.filter(p => p.last?.action === 'Sent' && p.last.date <= daysBefore(FOLLOW_UP_DAYS)),
+    fresh: off ? [] : people.filter(p => !p.last && p.c.li.sendAfter <= today).slice(0, Math.max(0, NOTES_PER_SEND_DAY - sentNow)),
     waiting: people.filter(p => (p.last?.action === 'Sent' && p.last.date > daysBefore(FOLLOW_UP_DAYS))
       || (p.last?.action === 'Follow-up sent' && p.last.date > daysBefore(30))),
     left: people.filter(p => !p.last).length,
@@ -569,7 +585,7 @@ function sendListHTML() {
   if (!S.token) return '';
   const section = (count, body) => `<div class="section"><div class="section-title">Send today${count}</div>${body}</div>`;
   if (!S.outreach) return S.contacts.length ? section('', '<div class="dim-note">Couldn\'t load what you\'ve already sent. Tap ↻ to try again.</div>') : '';
-  const { followUps, fresh, waiting, left } = sendList();
+  const { off, followUps, fresh, waiting, left } = sendList();
   const card = ({ c, last }) => {
     const hello = (c.li.message.match(/^Hi ([^!,]+)[!,]/) || [])[1] || c.li.name.split(' ')[0];
     const text = last ? `Hi ${hello}! Just floating this back up in case it got buried. No rush at all.` : c.li.message;
@@ -590,10 +606,13 @@ function sendListHTML() {
     </div>`;
   };
   const due = [...followUps, ...fresh];
-  const nextDay = [1, 2, 3, 4, 5, 6, 7].map(n => new Date(daysBefore(-n) + 'T12:00:00')).find(d => SEND_DAYS.includes(d.getDay()));
+  let ahead = 1;
+  while (off ? isDayOff(daysBefore(-ahead)) : !isSendDay(daysBefore(-ahead))) ahead++;
+  const nextDay = new Date(daysBefore(-ahead) + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'long' });
   return section(` · ${due.length}`, `
-    ${due.map(card).join('') || `<div class="dim-note">${left
-      ? `All done. Next notes ${nextDay.toLocaleDateString('en-US', { weekday: 'long' })}.`
+    ${due.map(card).join('') || `<div class="dim-note">${off
+      ? `Day off. Your list is back ${nextDay}.` : left
+      ? `All done. Next notes ${nextDay}.`
       : 'You\'re out of notes. Ask Claude for the next 10.'}</div>`}
     ${waiting.length ? `<details class="send-waiting"><summary>Waiting for a reply · ${waiting.length}</summary>
       ${waiting.map(({ c, last }) => `<div class="send-wait-row">
