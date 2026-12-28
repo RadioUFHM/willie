@@ -1034,3 +1034,4 @@ a.email-row-link:hover { background: rgba(255,255,255,0.03); border-radius: 6px;
 /* Homies search */
 .homie-search { display: block; width: calc(100% - 40px); margin: 12px 20px 0; }
 .card[hidden], .empty[hidden] { display: none; }
+#card-emails { padding: 10px 16px; color: var(--t2); font-size: 14px; }
