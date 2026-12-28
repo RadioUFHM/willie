@@ -54,6 +54,7 @@ const S = {
   chatIntro: '',
   news: { ethPrice: null },
   filter: { contacts: 'all', todos: 'all' },
+  search: '',
 };
 
 // ── Date/Time ─────────────────────────────────────────────────────────────────
@@ -677,6 +678,8 @@ function homiesHTML() {
       <div class="page-title">Homies</div>
     </div>
     ${!S.token ? authBanner() : ''}
+    <input class="field-input homie-search" id="homie-search" type="search" value="${escA(S.search)}"
+      placeholder="Search name, bank, title, notes" aria-label="Search homies" autocomplete="off" autocorrect="off">
     <div class="filters">
       ${personas.map(s =>
         `<button class="filter-chip${f===s?' active':''}" data-lane="contacts" data-val="${escA(s)}">${s==='all'?'All':esc(s)}</button>`
@@ -686,7 +689,8 @@ function homiesHTML() {
       ${items.length === 0
         ? `<div class="empty">${S.token ? 'No contacts.<br>Paste your HubSpot export into the HubSpotContacts tab.' : 'Connect Google to load contacts.'}</div>`
         : items.map(e => `
-          <div class="card" data-record-id="${escA(e.recordId)}">
+          <div class="card" data-record-id="${escA(e.recordId)}" data-search="${escA(
+            [e.name, e.org, e.jobTitle, e.email, e.nextAction, e.notes].filter(Boolean).join(' ').toLowerCase())}">
             <div class="card-row">
               <div class="card-name">${esc(e.name)}</div>
               ${e.tier ? `<span class="tier-tag tier-${escA(e.tier)}">Tier ${esc(e.tier)}</span>` : ''}
@@ -703,7 +707,16 @@ function homiesHTML() {
               <a class="quick-btn hs-link" href="${escA(e.hubspotUrl)}" target="_blank" rel="noopener">HubSpot ↗</a>
             </div>` : ''}
           </div>`).join('')}
+      <div class="empty" id="no-match" hidden>No one matches that search.</div>
     </div>`;
+}
+
+// Hide the cards that don't contain every word typed. The page isn't redrawn, so the keyboard stays up.
+function searchHomies() {
+  const words = S.search.toLowerCase().split(/\s+/).filter(Boolean);
+  const cards = [...document.querySelectorAll('.card[data-search]')];
+  cards.forEach(c => { c.hidden = !words.every(w => c.dataset.search.includes(w)); });
+  document.getElementById('no-match').hidden = !cards.length || cards.some(c => !c.hidden);
 }
 
 // ── To-Do view ────────────────────────────────────────────────────────────────
@@ -753,6 +766,12 @@ function todosHTML() {
 
 // ── Event binding ─────────────────────────────────────────────────────────────
 function bindViewEvents() {
+  const search = document.getElementById('homie-search');
+  if (search) {
+    search.addEventListener('input', () => { S.search = search.value; searchHomies(); });
+    searchHomies();
+  }
+
   document.querySelectorAll('.filter-chip').forEach(btn => {
     btn.addEventListener('click', () => {
       S.filter[btn.dataset.lane] = btn.dataset.val;
