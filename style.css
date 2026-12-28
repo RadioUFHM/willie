@@ -1030,3 +1030,7 @@ a.email-row-link:hover { background: rgba(255,255,255,0.03); border-radius: 6px;
 .tier-A { background: #DDEBF7; color: #1F3864; }
 .tier-B { background: #E2EFDA; color: #375623; }
 .tier-C { background: #EDEDED; color: #555; }
+
+/* Homies search */
+.homie-search { display: block; width: calc(100% - 40px); margin: 12px 20px 0; }
+.card[hidden], .empty[hidden] { display: none; }
